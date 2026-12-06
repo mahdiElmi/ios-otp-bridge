@@ -33,10 +33,10 @@ export function App() {
   }, [dark]);
 
   const reveal = {
-    initial: reduceMotion ? false : { opacity: 0, y: 18 },
+    initial: reduceMotion ? false : { opacity: 0, y: 14 },
     whileInView: { opacity: 1, y: 0 },
-    viewport: { once: true, amount: 0.2 as const },
-    transition: { duration: 0.55, ease: [0.16, 1, 0.3, 1] as const },
+    viewport: { once: true, amount: "some" as const },
+    transition: { duration: 0.45, ease: [0.16, 1, 0.3, 1] as const },
   };
 
   return (
@@ -53,8 +53,9 @@ export function App() {
               transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
               className="lg:col-span-6"
             >
-              <h1 className="text-4xl font-semibold leading-[1.06] tracking-[-0.035em] text-zinc-950 sm:text-5xl lg:text-[3.4rem] dark:text-zinc-50">
-                iPhone SMS codes, one click on Windows.
+              <h1 className="text-3xl font-semibold leading-[1.08] tracking-[-0.035em] text-zinc-950 sm:text-4xl lg:text-[2.85rem] dark:text-zinc-50">
+                iPhone SMS codes,
+                <br className="hidden sm:inline" /> one click on Windows.
               </h1>
 
               <p className="mt-5 max-w-[44ch] text-base leading-relaxed text-zinc-600 sm:text-lg dark:text-zinc-400">
