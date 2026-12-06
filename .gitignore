@@ -1,0 +1,17 @@
+# Personal secrets and runtime config (NEVER commit)
+config.json
+
+# Build artifacts
+OtpBridge.exe
+dist/
+tests/*.exe
+
+# Web app build & deps
+web/node_modules/
+web/dist/
+web/.wrangler/
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
