@@ -15,4 +15,8 @@ if ($LASTEXITCODE -ne 0) {
 & $testExe
 $exitCode = $LASTEXITCODE
 Remove-Item $testExe -ErrorAction SilentlyContinue
-exit $exitCode
+if ($exitCode -ne 0) { exit $exitCode }
+
+# Use the .NET Framework WPF runtime even when invoked from PowerShell 7.
+& powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $root "tests\PillWindowTests.ps1")
+exit $LASTEXITCODE

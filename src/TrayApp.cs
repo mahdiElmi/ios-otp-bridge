@@ -39,6 +39,7 @@ namespace OtpBridge
 
         private readonly object _otpLock = new object();
         private OtpResult _latestOtp;
+        private OtpResult _pasting;
 
         [STAThread]
         public static void Main()
@@ -272,10 +273,12 @@ namespace OtpBridge
 
             Dispatcher.BeginInvoke(new Action(delegate
             {
+                if (otp != GetActiveOtp()) return;
                 if (_config.AutoCopyToClipboard)
                 {
                     try { Clipboard.SetText(otp.Code); } catch { }
                 }
+                if (_pasting != otp) _pasting = null;
                 _pill.ShowOtp(otp);
             }));
         }
@@ -286,7 +289,7 @@ namespace OtpBridge
             {
                 if (_latestOtp == null) return null;
                 double age = (DateTime.UtcNow - _latestOtp.ReceivedAtUtc).TotalSeconds;
-                if (age > _config.TtlSeconds)
+                if (age >= _config.TtlSeconds)
                 {
                     _latestOtp = null;
                     return null;
@@ -300,47 +303,52 @@ namespace OtpBridge
             PerformPasteAsync(otp, false);
         }
 
-        private void OnCopyRequested(OtpResult otp)
+        private bool OnCopyRequested(OtpResult otp)
         {
             try
             {
                 Clipboard.SetText(otp.Code);
+                return true;
             }
-            catch
+            catch (ExternalException)
             {
+                return false;
             }
         }
 
-        private void OnPillDismissed()
+        private void OnPillDismissed(OtpResult otp)
         {
-            // Keep code active briefly? No: once explicitly dismissed or expired, clear it for privacy.
             lock (_otpLock)
             {
-                _latestOtp = null;
+                if (_latestOtp == otp) _latestOtp = null;
             }
+            if (_pasting == otp) _pasting = null;
         }
 
         private void PerformPasteAsync(OtpResult otp, bool waitModifiers)
         {
-            if (otp == null) return;
+            if (otp == null || otp == _pasting || otp != GetActiveOtp()) return;
+            _pasting = otp;
             string code = otp.Code;
             string mode = _config.PasteMode;
             int delayMs = _config.TypeDelayMs;
 
             ThreadPool.QueueUserWorkItem(delegate
             {
+                bool sent = true;
                 if (mode == "clipboard")
                 {
                     InputInjector.PasteViaClipboardPreserving(code, Dispatcher, waitModifiers);
                 }
                 else
                 {
-                    InputInjector.TypeUnicodeText(code, delayMs, waitModifiers);
+                    sent = InputInjector.TypeUnicodeText(code, delayMs, waitModifiers);
                 }
 
                 Dispatcher.BeginInvoke(new Action(delegate
                 {
-                    _pill.ShowPastedConfirmationAndHide();
+                    if (sent) _pill.ShowPastedConfirmationAndHide(otp);
+                    else if (_pasting == otp) _pasting = null;
                 }));
             });
         }

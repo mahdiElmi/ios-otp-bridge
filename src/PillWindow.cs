@@ -55,25 +55,34 @@ namespace OtpBridge
 
         private readonly AppConfig _config;
         private readonly Action<OtpResult> _onPasteClicked;
-        private readonly Action<OtpResult> _onCopyClicked;
-        private readonly Action _onDismissed;
+        private readonly Func<OtpResult, bool> _onCopyClicked;
+        private readonly Action<OtpResult> _onDismissed;
 
+        private static readonly SolidColorBrush Mint = new SolidColorBrush(Color.FromRgb(116, 241, 190));
+        private static readonly Brush Warning = new SolidColorBrush(Color.FromRgb(255, 190, 104));
+        private static readonly Brush Ink = new SolidColorBrush(Color.FromRgb(10, 39, 31));
+        private static readonly FontFamily UiFont = new FontFamily("Segoe UI Variable Text, Segoe UI");
+        private static readonly Geometry CopyGlyph = Geometry.Parse(
+            "M5.5,4.5 V3.5 Q5.5,1.5 7.5,1.5 H12.5 Q14.5,1.5 14.5,3.5 V8.5 Q14.5,10.5 12.5,10.5 H11.5 " +
+            "M1.5,7.5 Q1.5,5.5 3.5,5.5 H8.5 Q10.5,5.5 10.5,7.5 V12.5 Q10.5,14.5 8.5,14.5 H3.5 Q1.5,14.5 1.5,12.5 Z");
+        private static readonly Geometry CheckGlyph = Geometry.Parse("M2,8 L6.2,12.2 L14,4");
+        private static readonly Geometry PasteGlyph = Geometry.Parse(
+            "M5,3 H3.5 Q2,3 2,4.5 V13 Q2,14.5 3.5,14.5 H12.5 Q14,14.5 14,13 V4.5 Q14,3 12.5,3 H11 " +
+            "M5,3.5 V2.5 Q5,1.5 6,1.5 H10 Q11,1.5 11,2.5 V3.5 Q11,4.5 10,4.5 H6 Q5,4.5 5,3.5 Z M8,7 V12 M5.8,9.8 L8,12 L10.2,9.8");
+
+        private readonly TranslateTransform _slideTransform = new TranslateTransform();
         private readonly Border _cardBorder;
-        private readonly TranslateTransform _slideTransform;
         private readonly TextBlock _sourceText;
         private readonly TextBlock _codeText;
-        private readonly Border _pasteButton;
-        private readonly TextBlock _pasteButtonText;
-        private readonly Border _copyButton;
-        private readonly TextBlock _copyIconText;
-        private readonly Border _closeButton;
-        private readonly Rectangle _progressFill;
-
-        private readonly DispatcherTimer _tickTimer;
+        private readonly TextBlock _pasteLabel;
+        private readonly Path _pasteIcon;
+        private readonly Path _copyIcon;
+        private readonly Path _ring = new Path();
+        private readonly ArcSegment _sweep = new ArcSegment();
+        private readonly DispatcherTimer _tickTimer = new DispatcherTimer();
+        private readonly DispatcherTimer _copyReset = new DispatcherTimer();
+        private readonly DispatcherTimer _hideDelay = new DispatcherTimer();
         private OtpResult _currentOtp;
-        private double _remainingSeconds;
-        private double _totalSeconds;
-        private bool _isHovering;
         private bool _isDragging;
         private bool _dragMoved;
         private POINT _dragStartScreen;
@@ -86,8 +95,8 @@ namespace OtpBridge
         public PillWindow(
             AppConfig config,
             Action<OtpResult> onPasteClicked,
-            Action<OtpResult> onCopyClicked,
-            Action onDismissed)
+            Func<OtpResult, bool> onCopyClicked,
+            Action<OtpResult> onDismissed)
         {
             _config = config;
             _onPasteClicked = onPasteClicked;
@@ -105,237 +114,177 @@ namespace OtpBridge
             UseLayoutRounding = true;
             SnapsToDevicePixels = true;
 
-            _slideTransform = new TranslateTransform(0, 16);
-
-            // Root container with margin so drop shadow never clips
-            Grid root = new Grid();
-            root.Margin = new Thickness(20, 14, 20, 22);
-            root.RenderTransform = _slideTransform;
-
-            // Main frosted-dark pill surface
-            _cardBorder = new Border();
-            _cardBorder.CornerRadius = new CornerRadius(22);
-            _cardBorder.Background = new SolidColorBrush(Color.FromArgb(242, 24, 24, 28));
-            _cardBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(52, 255, 255, 255));
-            _cardBorder.BorderThickness = new Thickness(1);
-            _cardBorder.Cursor = Cursors.Hand;
-            _cardBorder.Effect = new DropShadowEffect
+            // Keep the shadow on a separate layer so the moving arc never blurs the text.
+            Grid root = new Grid { Margin = new Thickness(22, 16, 22, 34), RenderTransform = _slideTransform };
+            CornerRadius corners = new CornerRadius(24);
+            root.Children.Add(new Border
             {
-                Color = Colors.Black,
-                BlurRadius = 26,
-                ShadowDepth = 8,
-                Direction = 270,
-                Opacity = 0.48
-            };
-
-            // Inner clipped layout so bottom TTL bar respects rounded corners
-            Border clipHost = new Border();
-            clipHost.CornerRadius = new CornerRadius(21);
-            clipHost.ClipToBounds = true;
-
-            Grid innerGrid = new Grid();
-            innerGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            innerGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2.5) });
-
-            // Content row
-            Grid contentRow = new Grid();
-            contentRow.Margin = new Thickness(12, 10, 11, 10);
-            contentRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            contentRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            contentRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            // 1. Messages icon badge
-            Border iconBadge = BuildMessagesBadge();
-            Grid.SetColumn(iconBadge, 0);
-            contentRow.Children.Add(iconBadge);
-
-            // 2. Source label + OTP digits
-            StackPanel textStack = new StackPanel();
-            textStack.VerticalAlignment = VerticalAlignment.Center;
-            textStack.Margin = new Thickness(12, 0, 18, 0);
-
-            _sourceText = new TextBlock();
-            _sourceText.Text = "From Messages";
-            _sourceText.FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
-            _sourceText.FontSize = 11;
-            _sourceText.Foreground = new SolidColorBrush(Color.FromRgb(158, 158, 168));
-            _sourceText.MaxWidth = 200;
-            _sourceText.TextTrimming = TextTrimming.CharacterEllipsis;
-
-            _codeText = new TextBlock();
-            _codeText.Text = "482 910";
-            _codeText.FontFamily = new FontFamily("Segoe UI Variable Display, Cascadia Mono, Consolas, Segoe UI");
-            _codeText.FontSize = 19;
-            _codeText.FontWeight = FontWeights.SemiBold;
-            _codeText.Foreground = Brushes.White;
-            _codeText.Margin = new Thickness(0, 1, 0, 0);
-
-            textStack.Children.Add(_sourceText);
-            textStack.Children.Add(_codeText);
-            Grid.SetColumn(textStack, 1);
-            contentRow.Children.Add(textStack);
-
-            // 3. Action buttons (Paste + Copy + Close)
-            StackPanel actions = new StackPanel();
-            actions.Orientation = Orientation.Horizontal;
-            actions.VerticalAlignment = VerticalAlignment.Center;
-
-            // Primary Paste button
-            _pasteButton = new Border();
-            _pasteButton.CornerRadius = new CornerRadius(14);
-            _pasteButton.Background = new SolidColorBrush(Color.FromRgb(10, 132, 255));
-            _pasteButton.Padding = new Thickness(14, 7, 14, 7);
-            _pasteButton.Margin = new Thickness(0, 0, 6, 0);
-            _pasteButton.Cursor = Cursors.Hand;
-            _pasteButton.ToolTip = "Paste into active field (Ctrl+Alt+V)";
-
-            _pasteButtonText = new TextBlock();
-            _pasteButtonText.Text = "Paste";
-            _pasteButtonText.FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
-            _pasteButtonText.FontSize = 12.5;
-            _pasteButtonText.FontWeight = FontWeights.SemiBold;
-            _pasteButtonText.Foreground = Brushes.White;
-            _pasteButton.Child = _pasteButtonText;
-
-            _pasteButton.MouseEnter += delegate
+                CornerRadius = corners, Background = Brushes.Black, IsHitTestVisible = false,
+                Effect = new DropShadowEffect
+                {
+                    Color = Colors.Black, BlurRadius = 20, ShadowDepth = 6, Direction = 270, Opacity = 0.42
+                }
+            });
+            _cardBorder = new Border
             {
-                if (!_isClosingAnim) _pasteButton.Background = new SolidColorBrush(Color.FromRgb(42, 150, 255));
+                CornerRadius = corners, Cursor = Cursors.Hand,
+                Background = new LinearGradientBrush(Color.FromRgb(32, 38, 42), Color.FromRgb(23, 24, 29), 24),
+                BorderBrush = new LinearGradientBrush(Color.FromArgb(62, 255, 255, 255), Color.FromArgb(23, 255, 255, 255), 90),
+                BorderThickness = new Thickness(1), Padding = new Thickness(12, 11, 8, 11)
             };
-            _pasteButton.MouseLeave += delegate
+            StackPanel row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(BuildMessagesBadge());
+
+            StackPanel text = new StackPanel
             {
-                if (!_isClosingAnim) _pasteButton.Background = new SolidColorBrush(Color.FromRgb(10, 132, 255));
+                Width = 119, Margin = new Thickness(12, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center
             };
-            _pasteButton.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+            _sourceText = new TextBlock
             {
-                e.Handled = true;
-                TriggerPaste();
+                FontFamily = UiFont, FontSize = 12, FontWeight = FontWeights.Medium,
+                Foreground = new SolidColorBrush(Color.FromRgb(184, 193, 201)),
+                TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 18
             };
-
-            // Copy icon button
-            _copyButton = new Border();
-            _copyButton.Width = 28;
-            _copyButton.Height = 28;
-            _copyButton.CornerRadius = new CornerRadius(14);
-            _copyButton.Background = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255));
-            _copyButton.Margin = new Thickness(0, 0, 5, 0);
-            _copyButton.Cursor = Cursors.Hand;
-            _copyButton.ToolTip = "Copy code to clipboard";
-
-            _copyIconText = new TextBlock();
-            _copyIconText.Text = "\uE8C8"; // Segoe MDL2 Assets Copy icon
-            _copyIconText.FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI");
-            _copyIconText.FontSize = 12;
-            _copyIconText.Foreground = new SolidColorBrush(Color.FromRgb(215, 215, 222));
-            _copyIconText.HorizontalAlignment = HorizontalAlignment.Center;
-            _copyIconText.VerticalAlignment = VerticalAlignment.Center;
-            _copyButton.Child = _copyIconText;
-
-            _copyButton.MouseEnter += delegate { _copyButton.Background = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255)); };
-            _copyButton.MouseLeave += delegate { _copyButton.Background = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)); };
-            _copyButton.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+            _codeText = new TextBlock
             {
-                e.Handled = true;
-                TriggerCopy();
+                FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"), FontSize = 23,
+                FontWeight = FontWeights.SemiBold, Foreground = Brushes.White,
+                Margin = new Thickness(-1, -2, 0, 0)
             };
-
-            // Close button
-            _closeButton = new Border();
-            _closeButton.Width = 26;
-            _closeButton.Height = 26;
-            _closeButton.CornerRadius = new CornerRadius(13);
-            _closeButton.Background = Brushes.Transparent;
-            _closeButton.Cursor = Cursors.Hand;
-            _closeButton.ToolTip = "Dismiss";
-
-            TextBlock closeGlyph = new TextBlock();
-            closeGlyph.Text = "\u2715";
-            closeGlyph.FontFamily = new FontFamily("Segoe UI");
-            closeGlyph.FontSize = 11;
-            closeGlyph.Foreground = new SolidColorBrush(Color.FromRgb(142, 142, 152));
-            closeGlyph.HorizontalAlignment = HorizontalAlignment.Center;
-            closeGlyph.VerticalAlignment = VerticalAlignment.Center;
-            _closeButton.Child = closeGlyph;
-
-            _closeButton.MouseEnter += delegate
+            System.Windows.Documents.Typography.SetNumeralAlignment(_codeText, FontNumeralAlignment.Tabular);
+            text.Children.Add(_sourceText);
+            text.Children.Add(new Viewbox
             {
-                _closeButton.Background = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
-                closeGlyph.Foreground = Brushes.White;
-            };
-            _closeButton.MouseLeave += delegate
+                StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left,
+                Height = 30, Child = _codeText
+            });
+            row.Children.Add(text);
+
+            StackPanel paste = new StackPanel { Orientation = Orientation.Horizontal };
+            _pasteIcon = Glyph(PasteGlyph, Ink);
+            paste.Children.Add(_pasteIcon);
+            _pasteLabel = new TextBlock
             {
-                _closeButton.Background = Brushes.Transparent;
-                closeGlyph.Foreground = new SolidColorBrush(Color.FromRgb(142, 142, 152));
+                FontFamily = UiFont, FontSize = 13, FontWeight = FontWeights.SemiBold,
+                Foreground = Ink, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center
             };
-            _closeButton.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
-            {
-                e.Handled = true;
-                DismissAnimated();
-            };
+            paste.Children.Add(_pasteLabel);
+            Button pasteButton = ActionButton(84, paste, "Paste into active field (Ctrl+Alt+V)",
+                Mint.Color, Color.FromRgb(151, 255, 210));
+            pasteButton.Click += delegate { TriggerPaste(); };
+            row.Children.Add(pasteButton);
 
-            actions.Children.Add(_pasteButton);
-            actions.Children.Add(_copyButton);
-            actions.Children.Add(_closeButton);
-            Grid.SetColumn(actions, 2);
-            contentRow.Children.Add(actions);
+            _copyIcon = Glyph(CopyGlyph, Brushes.White);
+            Button copy = ActionButton(34, _copyIcon, "Copy code to clipboard",
+                Color.FromArgb(24, 255, 255, 255), Color.FromArgb(46, 255, 255, 255));
+            copy.Margin = new Thickness(6, 0, 3, 0);
+            copy.Click += delegate { TriggerCopy(); };
+            row.Children.Add(copy);
 
-            Grid.SetRow(contentRow, 0);
-            innerGrid.Children.Add(contentRow);
+            Path cross = Glyph(Geometry.Parse("M3.5,3.5 L12.5,12.5 M12.5,3.5 L3.5,12.5"),
+                new SolidColorBrush(Color.FromRgb(182, 186, 195)));
+            Button close = ActionButton(32, cross, "Dismiss", Color.FromArgb(0, 255, 255, 255),
+                Color.FromArgb(32, 255, 255, 255));
+            close.Click += delegate { DismissAnimated(); };
+            row.Children.Add(close);
 
-            // Bottom subtle TTL countdown bar
-            Grid progressTrack = new Grid();
-            progressTrack.Background = new SolidColorBrush(Color.FromArgb(18, 255, 255, 255));
-            _progressFill = new Rectangle();
-            _progressFill.HorizontalAlignment = HorizontalAlignment.Left;
-            _progressFill.Fill = new SolidColorBrush(Color.FromArgb(180, 10, 132, 255));
-            _progressFill.Height = 2.5;
-            progressTrack.Children.Add(_progressFill);
-
-            Grid.SetRow(progressTrack, 1);
-            innerGrid.Children.Add(progressTrack);
-
-            clipHost.Child = innerGrid;
-            _cardBorder.Child = clipHost;
+            _cardBorder.Child = row;
             root.Children.Add(_cardBorder);
             Content = root;
 
-            // Hover pauses countdown
-            MouseEnter += delegate { _isHovering = true; };
-            MouseLeave += delegate { _isHovering = false; };
-
-            // Non-activating click-to-paste or drag-to-move on card body
             _cardBorder.MouseLeftButtonDown += Card_MouseLeftButtonDown;
             _cardBorder.MouseMove += Card_MouseMove;
             _cardBorder.MouseLeftButtonUp += Card_MouseLeftButtonUp;
+            _cardBorder.LostMouseCapture += delegate { _isDragging = false; };
 
-            _tickTimer = new DispatcherTimer();
             _tickTimer.Interval = TimeSpan.FromMilliseconds(100);
-            _tickTimer.Tick += TickTimer_Tick;
-
+            _tickTimer.Tick += delegate { UpdateCountdown(); };
+            _copyReset.Interval = TimeSpan.FromMilliseconds(1000);
+            _copyReset.Tick += delegate { ResetCopy(); };
+            _hideDelay.Interval = TimeSpan.FromMilliseconds(600);
+            _hideDelay.Tick += delegate { DismissAnimated(); };
             SourceInitialized += PillWindow_SourceInitialized;
         }
 
-        private static Border BuildMessagesBadge()
+        private static Path Glyph(Geometry shape, Brush color)
         {
-            Border badge = new Border();
-            badge.Width = 34;
-            badge.Height = 34;
-            badge.CornerRadius = new CornerRadius(11);
-            badge.Background = new LinearGradientBrush(
-                Color.FromRgb(64, 214, 100),
-                Color.FromRgb(32, 162, 68),
-                90.0);
+            return new Path
+            {
+                Width = 16, Height = 16, Data = shape, Stroke = color, StrokeThickness = 1.5,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round, SnapsToDevicePixels = false,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+        }
 
-            // Clean vector speech bubble
-            Path bubble = new Path();
-            bubble.Fill = Brushes.White;
-            bubble.Stretch = Stretch.Uniform;
-            bubble.Width = 17;
-            bubble.Height = 16;
-            bubble.HorizontalAlignment = HorizontalAlignment.Center;
-            bubble.VerticalAlignment = VerticalAlignment.Center;
-            bubble.Data = Geometry.Parse("M12,2 C6.48,2 2,5.88 2,10.67 C2,13.28 3.33,15.62 5.44,17.2 L4.4,21.2 L8.7,19.1 C9.74,19.38 10.85,19.53 12,19.53 C17.52,19.53 22,15.65 22,10.86 C22,6.07 17.52,2 12,2 Z");
+        private static Button ActionButton(double width, UIElement content, string label, Color normal, Color hover)
+        {
+            // Native button capture lets a pointer slide off to cancel without starting a drag.
+            FrameworkElementFactory surface = new FrameworkElementFactory(typeof(Border));
+            surface.SetValue(Border.CornerRadiusProperty, new CornerRadius(17));
+            SolidColorBrush fill = new SolidColorBrush(normal);
+            surface.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+            FrameworkElementFactory presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+            presenter.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            presenter.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+            surface.AppendChild(presenter);
+            ScaleTransform scale = new ScaleTransform();
+            Button button = new Button
+            {
+                Width = width, Height = 34, Background = fill, Content = content,
+                Template = new ControlTemplate(typeof(Button)) { VisualTree = surface },
+                Cursor = Cursors.Hand, Focusable = false, ToolTip = label,
+                RenderTransform = scale, RenderTransformOrigin = new Point(0.5, 0.5)
+            };
+            System.Windows.Automation.AutomationProperties.SetName(button, label);
+            Action<Color> tint = delegate(Color target)
+            {
+                fill.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(target, TimeSpan.FromMilliseconds(120)));
+            };
+            button.MouseEnter += delegate(object s, MouseEventArgs e) { if (e.StylusDevice == null) tint(hover); };
+            button.MouseLeave += delegate { tint(normal); };
+            button.IsMouseCapturedChanged += delegate
+            {
+                double target = button.IsMouseCaptured && SystemParameters.ClientAreaAnimation ? 0.96 : 1;
+                scale.BeginAnimation(ScaleTransform.ScaleXProperty, EaseTo(target, 120));
+                scale.BeginAnimation(ScaleTransform.ScaleYProperty, EaseTo(target, 120));
+            };
+            return button;
+        }
 
-            badge.Child = bubble;
+        private Grid BuildMessagesBadge()
+        {
+            Grid badge = new Grid { Width = 44, Height = 44, SnapsToDevicePixels = false, UseLayoutRounding = false };
+            badge.Children.Add(new Ellipse
+            {
+                Width = 43, Height = 43, StrokeThickness = 2,
+                Stroke = new SolidColorBrush(Color.FromArgb(36, 255, 255, 255))
+            });
+            // A fixed viewport isolates the arc from the window's SizeToContent measurement.
+            Canvas dial = new Canvas { Width = 44, Height = 44, ClipToBounds = true };
+            PathFigure arc = new PathFigure { StartPoint = new Point(22, 1.5), IsFilled = false };
+            _sweep.Size = new Size(20.5, 20.5);
+            _sweep.SweepDirection = SweepDirection.Clockwise;
+            arc.Segments.Add(_sweep);
+            _ring.Data = new PathGeometry(new[] { arc });
+            _ring.StrokeThickness = 2;
+            _ring.StrokeStartLineCap = _ring.StrokeEndLineCap = PenLineCap.Round;
+            dial.Children.Add(_ring);
+            badge.Children.Add(dial);
+            badge.Children.Add(new Ellipse
+            {
+                Width = 34, Height = 34,
+                Fill = new LinearGradientBrush(Color.FromRgb(39, 86, 73), Color.FromRgb(25, 56, 49), 90)
+            });
+            badge.Children.Add(new Path
+            {
+                Width = 22, Height = 22, Fill = Mint,
+                Data = Geometry.Parse("M11,2 C5.5,2 1,5.7 1,10.5 C1,13 2.2,15 4.3,16.7 L3,20.5 L8,18.6 " +
+                    "C14.3,20.2 21,16.3 21,10.5 C21,5.7 16.5,2 11,2 Z " +
+                    "M6,10.5 a1.25,1.25 0 1 0 2.5,0 a1.25,1.25 0 1 0 -2.5,0 " +
+                    "M9.75,10.5 a1.25,1.25 0 1 0 2.5,0 a1.25,1.25 0 1 0 -2.5,0 " +
+                    "M13.5,10.5 a1.25,1.25 0 1 0 2.5,0 a1.25,1.25 0 1 0 -2.5,0")
+            });
             return badge;
         }
 
@@ -388,7 +337,7 @@ namespace OtpBridge
             GetCursorPos(out cur);
             double dx = (cur.X - _dragStartScreen.X) / _dpiScaleX;
             double dy = (cur.Y - _dragStartScreen.Y) / _dpiScaleY;
-            if (Math.Abs(dx) > 4 || Math.Abs(dy) > 4)
+            if (_dragMoved || Math.Abs(dx) > 4 || Math.Abs(dy) > 4)
             {
                 _dragMoved = true;
                 Left = _dragStartLeft + dx;
@@ -419,57 +368,46 @@ namespace OtpBridge
         public void ShowOtp(OtpResult otp)
         {
             if (otp == null) return;
+            _hideDelay.Stop();
+            ResetCopy();
+            if (_cardBorder.IsMouseCaptureWithin) Mouse.Capture(null);
             _currentOtp = otp;
             _isClosingAnim = false;
-            _totalSeconds = _config.TtlSeconds;
-            _remainingSeconds = _totalSeconds;
-
-            _sourceText.Text = string.IsNullOrEmpty(otp.SourceLabel)
-                ? "From Messages"
-                : "From Messages \u00B7 " + otp.SourceLabel;
+            _sourceText.Text = string.IsNullOrWhiteSpace(otp.SourceLabel)
+                ? "Messages" : otp.SourceLabel.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            _sourceText.ToolTip = _sourceText.Text;
             _codeText.Text = otp.DisplayCode;
-
-            _pasteButtonText.Text = "Paste";
-            _pasteButton.Background = new SolidColorBrush(Color.FromRgb(10, 132, 255));
-            _copyIconText.Text = "\uE8C8";
-            _progressFill.Fill = new SolidColorBrush(Color.FromArgb(180, 10, 132, 255));
-
-            UpdateLayout();
-            PositionPill();
+            _pasteLabel.Text = "Paste";
+            _pasteIcon.Data = PasteGlyph;
+            _pasteIcon.BeginAnimation(OpacityProperty, null);
+            if (!UpdateCountdown()) return;
 
             if (!IsVisible)
             {
+                BeginAnimation(OpacityProperty, null);
+                _slideTransform.BeginAnimation(TranslateTransform.YProperty, null);
                 Opacity = 0;
-                _slideTransform.Y = 16;
+                _slideTransform.Y = SystemParameters.ClientAreaAnimation ? 10 : 0;
                 Show();
-                // Re-position once actual rendered width/height are known
                 UpdateLayout();
                 PositionPill();
             }
 
-            UpdateProgressWidth();
-            AnimateIn();
+            // Reverse an interrupted exit in place. A replacement shouldn't replay the entrance.
+            _slideTransform.BeginAnimation(TranslateTransform.YProperty, EaseTo(0, 220));
+            BeginAnimation(OpacityProperty, EaseTo(1, 180));
             _tickTimer.Start();
         }
 
-        public void ShowPastedConfirmationAndHide()
+        public void ShowPastedConfirmationAndHide(OtpResult otp)
         {
-            if (!IsVisible) return;
+            if (otp != _currentOtp || !IsVisible || _isClosingAnim) return;
             _isClosingAnim = true;
             _tickTimer.Stop();
-
-            _pasteButtonText.Text = "Pasted \u2713";
-            _pasteButton.Background = new SolidColorBrush(Color.FromRgb(48, 209, 88));
-            _progressFill.Fill = new SolidColorBrush(Color.FromRgb(48, 209, 88));
-
-            DispatcherTimer hideDelay = new DispatcherTimer();
-            hideDelay.Interval = TimeSpan.FromMilliseconds(520);
-            hideDelay.Tick += delegate
-            {
-                hideDelay.Stop();
-                DismissAnimated();
-            };
-            hideDelay.Start();
+            _pasteLabel.Text = "Pasted";
+            _pasteIcon.Data = CheckGlyph;
+            ShowFeedback(_pasteIcon);
+            _hideDelay.Start();
         }
 
         public void ResetPosition()
@@ -505,87 +443,82 @@ namespace OtpBridge
 
         private void TriggerPaste()
         {
-            if (_currentOtp == null || _isClosingAnim) return;
-            OtpResult otp = _currentOtp;
-            if (_onPasteClicked != null)
-            {
-                _onPasteClicked(otp);
-            }
+            if (_isClosingAnim || !UpdateCountdown()) return;
+            if (_onPasteClicked != null) _onPasteClicked(_currentOtp);
         }
 
         private void TriggerCopy()
         {
-            if (_currentOtp == null) return;
-            OtpResult otp = _currentOtp;
-            if (_onCopyClicked != null)
-            {
-                _onCopyClicked(otp);
-            }
-            _copyIconText.Text = "\uE73E"; // Checkmark
-            DispatcherTimer revert = new DispatcherTimer();
-            revert.Interval = TimeSpan.FromMilliseconds(900);
-            revert.Tick += delegate
-            {
-                revert.Stop();
-                _copyIconText.Text = "\uE8C8";
-            };
-            revert.Start();
+            if (_isClosingAnim || !UpdateCountdown() || _onCopyClicked == null) return;
+            _copyReset.Stop();
+            bool success = _onCopyClicked(_currentOtp);
+            _copyIcon.Data = success ? CheckGlyph : Geometry.Parse("M8,2 V9 M8,13 V13.5");
+            _copyIcon.Stroke = success ? Mint : Warning;
+            ShowFeedback(_copyIcon);
+            _copyReset.Start();
         }
 
-        private void TickTimer_Tick(object sender, EventArgs e)
+        private void ResetCopy()
         {
-            if (_isHovering || _isDragging) return;
-            _remainingSeconds -= 0.1;
-            if (_remainingSeconds <= 0)
+            _copyReset.Stop();
+            _copyIcon.Data = CopyGlyph;
+            _copyIcon.Stroke = Brushes.White;
+            _copyIcon.BeginAnimation(OpacityProperty, null);
+        }
+
+        private bool UpdateCountdown()
+        {
+            if (_currentOtp == null) return false;
+            double remaining = _config.TtlSeconds - (DateTime.UtcNow - _currentOtp.ReceivedAtUtc).TotalSeconds;
+            if (remaining <= 0)
             {
-                _remainingSeconds = 0;
                 DismissAnimated();
-                return;
+                return false;
             }
-            UpdateProgressWidth();
+
+            // Coincident arc endpoints draw nothing in WPF. Leave a subpixel gap under the round caps.
+            double fraction = Math.Min(0.99999, remaining / _config.TtlSeconds);
+            double angle = 2 * Math.PI * fraction;
+            _sweep.Point = new Point(22 + 20.5 * Math.Sin(angle), 22 - 20.5 * Math.Cos(angle));
+            _sweep.IsLargeArc = fraction > 0.5;
+            _ring.Stroke = remaining <= 10 ? Warning : Mint;
+            return true;
         }
 
-        private void UpdateProgressWidth()
+        private static DoubleAnimationUsingKeyFrames EaseTo(double target, int milliseconds)
         {
-            double cardWidth = _cardBorder.ActualWidth > 0 ? _cardBorder.ActualWidth : 300;
-            double frac = _totalSeconds > 0 ? Math.Max(0.0, Math.Min(1.0, _remainingSeconds / _totalSeconds)) : 0.0;
-            _progressFill.Width = cardWidth * frac;
+            DoubleAnimationUsingKeyFrames animation = new DoubleAnimationUsingKeyFrames();
+            animation.Duration = TimeSpan.FromMilliseconds(milliseconds);
+            animation.KeyFrames.Add(new SplineDoubleKeyFrame(target, KeyTime.FromPercent(1),
+                new KeySpline(0.23, 1, 0.32, 1)));
+            return animation;
         }
 
-        private void AnimateIn()
+        private static void ShowFeedback(Path icon)
         {
-            CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-
-            DoubleAnimation slide = new DoubleAnimation(16, 0, TimeSpan.FromMilliseconds(220));
-            slide.EasingFunction = ease;
-            _slideTransform.BeginAnimation(TranslateTransform.YProperty, slide);
-
-            DoubleAnimation fade = new DoubleAnimation(Opacity, 1.0, TimeSpan.FromMilliseconds(180));
-            fade.EasingFunction = ease;
-            BeginAnimation(OpacityProperty, fade);
+            icon.BeginAnimation(OpacityProperty, new DoubleAnimation(0.3, 1, TimeSpan.FromMilliseconds(150)));
         }
 
         public void DismissAnimated()
         {
+            if (_currentOtp == null) return;
             _tickTimer.Stop();
+            _hideDelay.Stop();
+            ResetCopy();
+            if (_cardBorder.IsMouseCaptureWithin) Mouse.Capture(null);
             _isClosingAnim = true;
+            OtpResult dismissed = _currentOtp;
+            _currentOtp = null;
+            if (_onDismissed != null) _onDismissed(dismissed);
 
-            CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseIn };
-            DoubleAnimation slide = new DoubleAnimation(_slideTransform.Y, 12, TimeSpan.FromMilliseconds(150));
-            slide.EasingFunction = ease;
-            _slideTransform.BeginAnimation(TranslateTransform.YProperty, slide);
-
-            DoubleAnimation fade = new DoubleAnimation(Opacity, 0.0, TimeSpan.FromMilliseconds(150));
-            fade.EasingFunction = ease;
+            _slideTransform.BeginAnimation(TranslateTransform.YProperty, EaseTo(SystemParameters.ClientAreaAnimation ? 6 : 0, 150));
+            DoubleAnimationUsingKeyFrames fade = EaseTo(0, 150);
             fade.Completed += delegate
             {
-                if (_isClosingAnim)
-                {
-                    Hide();
-                    _currentOtp = null;
-                    _isClosingAnim = false;
-                    if (_onDismissed != null) _onDismissed();
-                }
+                if (_currentOtp != null) return;
+                Hide();
+                _sourceText.ToolTip = null;
+                _sourceText.Text = _codeText.Text = "";
             };
             BeginAnimation(OpacityProperty, fade);
         }
